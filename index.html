@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WebXR Dichoptic v10.1 (모자이크 자동 융합 + 틴트 팔레트)</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; color:#ddd; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+  canvas { display:block; }
+  :root { --panelW: 460px; }
+  #dock { position: fixed; top: 10px; right: 10px; width: var(--panelW); max-height: 84vh; overflow: auto; padding: 10px;
+          border-radius: 12px; background: rgba(20,20,25,.92); color: #eaeaea; z-index: 10000; border: 1px solid #333; font-size: 14px; }
+  #dock .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  #dock .section { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px dashed #3a3a3a; }
+  #dock summary { cursor:pointer; font-weight:600; }
+  #dock .btn { padding:6px 10px; border:1px solid #555; background:#2a2a2a; border-radius:8px; cursor:pointer; }
+  #dock input[type="text"], #dock input[type="number"]{ padding:4px 6px; border-radius:8px; border:1px solid #444; background:#1b1b1b; color:#e9e9e9; }
+  #dock.compact * { font-size: 12px !important; }
+  #dock.collapsed { display:none; }
+  .tag { padding:2px 6px; border:1px solid #555; border-radius:8px; background:#222; font-size:12px }
+  #overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:10001; display:none; }
+  #panel { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:min(940px,94vw); max-height:80vh; overflow:auto;
+           background:#141414; color:#eee; border:1px solid #444; border-radius:14px; padding:12px; }
+  .dropzone { border:2px dashed #555; border-radius:10px; padding:16px; text-align:center; margin:8px 0; }
+  .dropzone.highlight { border-color:#9cf; background:rgba(100,150,255,.08); }
+  .hidden { display:none !important; }
+  .col2 { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+  .box { border:1px solid #333; border-radius:10px; padding:10px; }
+</style>
+<script type="importmap">
+  { "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }}
+</script>
+</head>
+<body>
+<div id="dock">
+  <div class="row" style="justify-content:space-between">
+    <strong>보조 컨트롤</strong>
+    <div>
+      <button class="btn" id="btnVR">VR 모드</button>
+      <button class="btn" id="btnVideoUpload">영상 업로드</button>
+      <button class="btn" id="btnCompact">Compact</button>
+      <button class="btn" id="btnHide">F1 숨김</button>
+    </div>
+  </div>
+
+  <details open class="section">
+    <summary>소스 & 업로드</summary>
+    <div class="row">
+      <label>표시 소스</label>
+      <select id="sourceMode">
+        <option value="images" selected>이미지</option>
+        <option value="videos">영상</option>
+        <option value="objects">오브젝트</option>
+      </select>
+      <button class="btn" id="btnUpload">업로드</button>
+    </div>
+  </details>
+
+  <details open class="section">
+    <summary>교대 모드</summary>
+    <div class="row">
+      <label><input type="checkbox" id="altEnable"> 교대</label>
+      <label>유지</label><input id="altHold" type="range" min="0.25" max="20" step="0.25" value="3"><span id="altHoldVal">3.0s</span>
+    </div>
+    <div class="row"><label><input type="radio" name="altMode" id="altBoth" checked> 양안 반대 교대</label></div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixL"> 좌안 픽스</label>
+      <select id="fixLType"><option value="metal">좌=메탈릭</option><option value="fhd">좌=FHD</option></select>
+    </div>
+    <div class="row">
+      <label><input type="radio" name="altMode" id="altFixR"> 우안 픽스</label>
+      <select id="fixRType"><option value="metal">우=메탈릭</option><option value="fhd">우=FHD</option></select>
+    </div>
+    <div class="row"><span class="tag" id="altState">비활성</span> <span class="tag" id="altCountdown"></span></div>
+  </details>
+
+  <details class="section" open>
+    <summary>패턴 교대 (픽스 시 작동)</summary>
+    <div class="row" style="opacity:.85">픽스 시 반대쪽 눈에 적용. 각 세그먼트: <b>1초간 Hz 교대</b> → <b>Rest(초)</b> 휴지. 4세그먼트 루프.</div>
+
+    <div class="row"><strong>좌안 패턴 (우안 픽스 시 좌안이 교대)</strong> <label><input type="checkbox" id="patLEn"> 사용</label> <span id="patLStat" class="tag">OFF</span></div>
+    <div class="row">S1: 1초에 <input id="patLHz1" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patLRe1" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S2: 1초에 <input id="patLHz2" type="number" min="1" max="10" step="1" value="3" style="width:64px"> 번 · Rest <input id="patLRe2" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S3: 1초에 <input id="patLHz3" type="number" min="1" max="10" step="1" value="4" style="width:64px"> 번 · Rest <input id="patLRe3" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S4: 1초에 <input id="patLHz4" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patLRe4" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+
+    <div class="row" style="margin-top:8px"><strong>우안 패턴 (좌안 픽스 시 우안이 교대)</strong> <label><input type="checkbox" id="patREn"> 사용</label> <span id="patRStat" class="tag">OFF</span></div>
+    <div class="row">S1: 1초에 <input id="patRHz1" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patRRe1" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S2: 1초에 <input id="patRHz2" type="number" min="1" max="10" step="1" value="3" style="width:64px"> 번 · Rest <input id="patRRe2" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S3: 1초에 <input id="patRHz3" type="number" min="1" max="10" step="1" value="4" style="width:64px"> 번 · Rest <input id="patRRe3" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+    <div class="row">S4: 1초에 <input id="patRHz4" type="number" min="1" max="10" step="1" value="2" style="width:64px"> 번 · Rest <input id="patRRe4" type="number" min="0" max="20" step="0.5" value="1" style="width:72px"> 초</div>
+  </details>
+
+  <details class="section" open>
+    <summary>융합 보정</summary>
+    <div class="row">
+      <label>수평</label><input id="fuseH" type="range" min="-500" max="500" step="1" value="0"><span id="fuseHVal">0</span>
+      <label>수직</label><input id="fuseV" type="range" min="-100" max="100" step="1" value="0"><span id="fuseVVal">0</span>
+      <label><input type="checkbox" id="fuseOpp" checked> 좌/우 반대</label>
+      <button class="btn" id="fuseReset">리셋</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="autoFuse">자동 융합(모자이크)</button>
+      <span id="autoFuseStat" class="tag">대기</span>
+    </div>
+    <div class="row">
+      <label>중앙점</label><input id="fusionDot" type="range" min="2" max="40" step="1" value="12"><span id="fusionDotVal">12px</span>
+      <label><input type="checkbox" id="noniusOn"> 노니우스</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="fineHEn"> 수평 세밀(-500 ~ -400)</label>
+      <input id="fineH" type="range" min="-500" max="-400" step="0.1" value="-450">
+      <span id="fineHVal">-450.0</span>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary>시각 차이 가시화(디버그)</summary>
+    <div class="row">
+      <label>메탈릭 강도</label>
+      <input id="metalStrength" type="range" min="0" max="2" step="0.05" value="1.2">
+      <span id="metalStrengthVal">1.20</span>
+
+      <label><input type="checkbox" id="debugTint"> 디버그 틴트</label>
+      <select id="debugTintColor" title="틴트 색 선택">
+        <option value="green" selected>Green</option>
+        <option value="pink">Pink</option>
+        <option value="violet">Violet</option>
+        <option value="orange">Orange</option>
+        <option value="yellow">Yellow</option>
+        <option value="cyan">Cyan</option>
+        <option value="magenta">Magenta</option>
+        <option value="red">Red</option>
+        <option value="teal">Teal</option>
+        <option value="blue">Blue</option>
+      </select>
+
+      <label>엣지 가드(px)</label>
+      <input id="edgeGuard" type="range" min="0" max="8" step="1" value="2">
+      <span id="edgeGuardVal">2</span>
+    </div>
+  </details>
+
+  <details class="section">
+    <summary>이미지 슬라이드</summary>
+    <div class="row">
+      <label>유지(초)</label><input id="imgDwell" type="range" min="1" max="10" step="0.5" value="3"><span id="imgDwellVal">3.0s</span>
+      <label><input id="imgRandom" type="checkbox" checked> 랜덤</label>
+      <label><input id="imgAuto" type="checkbox"> 자동</label>
+      <button class="btn" id="btnSlideStart">슬라이드 시작</button>
+      <button class="btn" id="btnSlideStop">정지</button>
+      <span id="slideStatus" class="tag">대기</span>
+    </div>
+  </details>
+</div>
+
+<div id="overlay">
+  <div id="panel">
+    <div class="row" style="justify-content:space-between">
+      <strong>업로드</strong>
+      <button class="btn" id="btnCloseUpload">닫기</button>
+    </div>
+
+    <div class="row">
+      <label>업로드 모드</label>
+      <select id="uploadMode">
+        <option value="combined">통합(좌/우 동일)</option>
+        <option value="split" selected>좌·우 분리</option>
+      </select>
+    </div>
+
+    <details id="imgSecC" class="section">
+      <summary>이미지 업로드 (통합: 좌/우 동일)</summary>
+      <div class="row">
+        <button class="btn" id="applyImagesC">적용/미리보기</button>
+        <button class="btn" id="pickImagesC">이미지 파일 추가</button>
+        <button class="btn" id="pickFolderC">폴더 추가</button>
+        <input id="imageFilesC" type="file" accept="image/*" multiple style="display:none">
+        <input id="imageFolderC" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+        <span id="imgStatusC" class="tag"></span>
+      </div>
+      <div id="dropImagesC" class="dropzone">이미지 드래그 앤 드롭 (좌/우 동일 적용)</div>
+    </details>
+
+    <div class="col2">
+      <div class="box">
+        <details id="imgSecL" class="section" open>
+          <summary>이미지 업로드 (좌안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesL">적용/미리보기</button>
+            <button class="btn" id="pickImagesL">이미지 파일 추가</button>
+            <button class="btn" id="pickFolderL">폴더 추가</button>
+            <input id="imageFilesL" type="file" accept="image/*" multiple style="display:none">
+            <input id="imageFolderL" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+            <span id="imgStatusL" class="tag"></span>
+          </div>
+          <div id="dropImagesL" class="dropzone">좌안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+      <div class="box">
+        <details id="imgSecR" class="section" open>
+          <summary>이미지 업로드 (우안)</summary>
+          <div class="row">
+            <button class="btn" id="applyImagesR">적용/미리보기</button>
+            <button class="btn" id="pickImagesR">이미지 파일 추가</button>
+            <button class="btn" id="pickFolderR">폴더 추가</button>
+            <input id="imageFilesR" type="file" accept="image/*" multiple style="display:none">
+            <input id="imageFolderR" type="file" accept="image/*" webkitdirectory directory multiple style="display:none">
+            <span id="imgStatusR" class="tag"></span>
+          </div>
+          <div id="dropImagesR" class="dropzone">우안용 이미지를 드래그 앤 드롭</div>
+        </details>
+      </div>
+    </div>
+
+    <details id="vidSec" class="section">
+      <summary>영상 업로드</summary>
+      <div class="row">
+        <button class="btn" id="applyVideos">적용/미리보기</button>
+        <button class="btn" id="pickVideos">영상 파일 추가</button>
+        <input id="videoFiles" type="file" accept="video/*" multiple style="display:none">
+        <span id="vidStatus" class="tag"></span>
+      </div>
+      <div id="dropVideos" class="dropzone">여기로 영상 드래그 앤 드롭</div>
+    </details>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+/* ========= 기본 렌더러/씬 ========= */
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.xr.enabled = true;
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+document.body.appendChild(renderer.domElement);
+
+const vrBtn = VRButton.createButton(renderer);
+vrBtn.style.position = 'fixed'; vrBtn.style.left='12px'; vrBtn.style.bottom='12px'; vrBtn.style.zIndex='10000';
+document.body.appendChild(vrBtn);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth/window.innerHeight, 0.01, 50);
+camera.position.set(0,1.4,1.5);
+camera.layers.enable(1); camera.layers.enable(2);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.1).texture;
+scene.add(new THREE.HemisphereLight(0xffffff,0x222233,0.7));
+
+const leftGroup = new THREE.Group();  leftGroup.layers.set(1);
+const rightGroup= new THREE.Group();  rightGroup.layers.set(2);
+scene.add(leftGroup, rightGroup);
+
+/* ========= 이미지용 셰이더 ========= */
+const imgVert = `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `;
+const imgFrag = `
+uniform sampler2D uTex;
+uniform float uMetal;
+uniform vec2  uOffset;
+uniform float uDotSize;
+uniform float uNonius;
+uniform float uStrength;
+uniform float uDbgOn;
+uniform vec3  uTint;
+uniform float uEdge;
+varying vec2 vUv;
+vec3 sat(vec3 c, float s){ float l=dot(c, vec3(0.2126,0.7152,0.0722)); return mix(vec3(l), c, s); }
+vec3 toneMetal(vec3 c, float k){
+  vec3 h = pow(c, vec3(mix(1.0, 0.65, k)));
+  vec3 cool = mix(vec3(1.0), vec3(0.95, 0.98, 1.10), clamp(k,0.0,1.0));
+  float r = length(vUv - vec2(0.5));
+  float sheen = smoothstep(0.65, 0.15, r) * (0.10 + 0.25*k);
+  return h * cool + sheen;
+}
+void main(){
+  vec2 uv = vUv + uOffset;
+  vec2 texSize = vec2(textureSize(uTex, 0));
+  vec2 px = vec2(uEdge) / max(1.0, texSize.x);
+  vec2 uvSafe = clamp(uv, px, 1.0 - px);
+  vec3 c = texture2D(uTex, uvSafe).rgb;
+  vec3 fhd = sat((c-0.5)*1.1+0.5, 1.0);
+  vec3 met = toneMetal( fhd, clamp(uStrength,0.0,2.0) );
+  vec3 col = mix(fhd, met, clamp(uMetal,0.0,1.0));
+  if(uDbgOn>0.5){
+    float l = dot(col, vec3(0.2126,0.7152,0.0722));
+    vec3 g = vec3(l);
+    vec3 t = clamp(g * uTint, 0.0, 1.0);
+    col = mix(g, t, clamp(uMetal,0.0,1.0));
+  }
+  if(uNonius>0.5){
+    float d = length(vUv-vec2(0.5));
+    if(d < uDotSize/1000.0) col = vec3(1.0,0.1,0.1);
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+function makeImagePlane(){
+  const geo = new THREE.PlaneGeometry(1.8, 1.0125);
+  const mat = new THREE.ShaderMaterial({
+    uniforms:{
+      uTex:{value:null}, uMetal:{value:0}, uOffset:{value:new THREE.Vector2(0,0)},
+      uDotSize:{value:12.0}, uNonius:{value:0.0}, uStrength:{value:1.2},
+      uDbgOn:{value:0.0}, uTint:{value:new THREE.Vector3(0.7,1.6,0.7)},
+      uEdge:{value:2.0}
+    },
+    vertexShader: imgVert, fragmentShader: imgFrag, transparent:true
+  });
+  return new THREE.Mesh(geo, mat);
+}
+const imgLeft = makeImagePlane();  imgLeft.layers.set(1);  imgLeft.position.set(-0.42,1.45,-1.2505); leftGroup.add(imgLeft);  imgLeft.visible=false;
+const imgRight= makeImagePlane();  imgRight.layers.set(2); imgRight.position.set( 0.42,1.45,-1.2495); rightGroup.add(imgRight); imgRight.visible=false;
+
+/* ========= 영상 / 오브젝트(간략) ========= */
+let videoEl = null, vidLeft=null, vidRight=null;
+/* 오브젝트는 간결화: 본 요청은 이미지 융합 중심 */
+function safeDispose(obj){ if(!obj) return; obj.traverse?.(c=>{ if(c.isMesh){ c.geometry?.dispose?.(); const m=c.material; if(Array.isArray(m)) m.forEach(x=>x?.dispose?.()); else m?.dispose?.(); }}); }
+function clamp(a,b,c){ return Math.max(b, Math.min(c,a)); }
+
+/* ========= 상태 ========= */
+let altEnabled=false, altHold=3.0, lastParity=-1;
+let altMode='both', fixLMetal=true, fixRMetal=true;
+let fuseHX=0, fuseVY=0;
+let imagesL=[], curImageL=-1;
+let imagesR=[], curImageR=-1;
+let imgDwell=3.0, imgAuto=false, imgRand=true, nextAt=0;
+
+function applyPerEyeState(leftMetal, rightMetal){
+  [imgLeft].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=leftMetal?1:0; m.material.needsUpdate=true; }});
+  [imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uMetal.value=rightMetal?1:0; m.material.needsUpdate=true; }});
+  document.getElementById('altState').textContent = (leftMetal? '좌: 메탈릭':'좌: FHD') + ' · ' + (rightMetal? '우: 메탈릭':'우: FHD');
+}
+function computeEyeMetals(parity){
+  if(altMode==='both') return { left:(parity===0), right:(parity!==0) };
+  if(altMode==='fixL'){ const r = (parity%2===0)?(!fixLMetal):(fixLMetal); return { left:fixLMetal, right:r }; }
+  const l = (parity%2===0)?(!fixRMetal):(fixRMetal); return { left:l, right:fixRMetal };
+}
+
+/* ========= 융합 오프셋 적용 ========= */
+function applyFusion(){
+  const w = renderer.domElement.width, h = renderer.domElement.height;
+  const ox = fuseHX / Math.max(1,w);
+  const oy = fuseVY / Math.max(1,h);
+  const Rx = document.getElementById('fuseOpp').checked ? -ox :  ox;
+  const Ry = document.getElementById('fuseOpp').checked ? -oy :  oy;
+  [imgLeft].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set( ox, oy)));
+  [imgRight].forEach(m=> m?.material?.uniforms?.uOffset && (m.material.uniforms.uOffset.value.set(Rx,Ry)));
+}
+function setFusionDotSize(px){ [imgLeft,imgRight].forEach(m=> m?.material?.uniforms?.uDotSize && (m.material.uniforms.uDotSize.value=px)); }
+function setNonius(on){ [imgLeft,imgRight].forEach(m=> m?.material?.uniforms?.uNonius && (m.material.uniforms.uNonius.value=on?1:0)); }
+
+/* ========= 이미지 업로드 (분리) ========= */
+function handleImagesSide(side, fileList){
+  const arr = Array.from(fileList||[]).filter(f=> f.type.startsWith('image/'));
+  const mapped = arr.map(f=> ({ name:f.name, url:URL.createObjectURL(f) }));
+  if(side==='L'){
+    const names = new Set(imagesL.map(x=>x.name)); const add = mapped.filter(x=> !names.has(x.name));
+    imagesL = imagesL.concat(add);
+    document.getElementById('imgStatusL').textContent = imagesL.length ? `${imagesL.length}장` : '없음';
+  } else {
+    const names = new Set(imagesR.map(x=>x.name)); const add = mapped.filter(x=> !names.has(x.name));
+    imagesR = imagesR.concat(add);
+    document.getElementById('imgStatusR').textContent = imagesR.length ? `${imagesR.length}장` : '없음';
+  }
+}
+async function showImageSide(side, idx){
+  const list = (side==='L')? imagesL : imagesR;
+  if(!list.length) return;
+  const loader = new THREE.TextureLoader();
+  const tex = await new Promise(res=> loader.load(list[idx].url, t=>res(t)));
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping; tex.generateMipmaps=false; tex.minFilter=THREE.LinearFilter; tex.magFilter=THREE.LinearFilter;
+  if(side==='L'){ imgLeft.material.uniforms.uTex.value = tex; imgLeft.visible = true; } else { imgRight.material.uniforms.uTex.value = tex; imgRight.visible = true; }
+}
+
+/* ========= 슬라이드(필요 시) ========= */
+function nextImagePair(){
+  if(imagesL.length){ curImageL = imgRand ? Math.floor(Math.random()*imagesL.length) : ((curImageL+1)%imagesL.length); showImageSide('L', curImageL); }
+  if(imagesR.length){ curImageR = imgRand ? Math.floor(Math.random()*imagesR.length) : ((curImageR+1)%imagesR.length); showImageSide('R', curImageR); }
+}
+
+/* ========= 디버그/틴트 ========= */
+const metalStrength = document.getElementById('metalStrength');
+const metalStrengthVal = document.getElementById('metalStrengthVal');
+const debugTint = document.getElementById('debugTint');
+const debugTintColor = document.getElementById('debugTintColor');
+const edgeGuard = document.getElementById('edgeGuard');
+const edgeGuardVal = document.getElementById('edgeGuardVal');
+const TINTS = { green:[0.7,1.6,0.7], pink:[1.4,0.8,1.4], violet:[1.0,0.7,1.6], orange:[1.6,1.0,0.6], yellow:[1.6,1.6,0.6], cyan:[0.8,1.2,1.6], magenta:[1.4,0.7,1.4], red:[1.6,0.7,0.7], teal:[0.7,1.2,1.2], blue:[0.7,0.8,1.6] };
+function setTintUniformFromSelect(){
+  const key = debugTintColor.value;
+  const rgb = TINTS[key] || TINTS.green;
+  [imgLeft,imgRight].forEach(m=>{
+    if(m?.material?.uniforms){
+      m.material.uniforms.uTint.value.set(rgb[0], rgb[1], rgb[2]);
+      m.material.needsUpdate=true;
+    }
+  });
+}
+function applyVisualDiff(){
+  const k = Number(metalStrength.value); metalStrengthVal.textContent = k.toFixed(2);
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uStrength.value=k; m.material.needsUpdate=true; }});
+  const dbgOn = debugTint.checked ? 1.0 : 0.0;
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uDbgOn.value=dbgOn; m.material.needsUpdate=true; }});
+  setTintUniformFromSelect();
+  const eg = Number(edgeGuard.value); edgeGuardVal.textContent = eg.toString();
+  [imgLeft,imgRight].forEach(m=>{ if(m?.material?.uniforms){ m.material.uniforms.uEdge.value=eg; m.material.needsUpdate=true; }});
+}
+metalStrength.addEventListener('input', applyVisualDiff);
+debugTint.addEventListener('change', applyVisualDiff);
+debugTintColor.addEventListener('change', applyVisualDiff);
+edgeGuard.addEventListener('input', applyVisualDiff);
+applyVisualDiff();
+
+/* ========= 업로드 패널 ========= */
+const overlay = document.getElementById('overlay');
+function openUpload(){ overlay.style.display='block'; }
+function closeUpload(){ overlay.style.display='none'; }
+document.getElementById('btnUpload').addEventListener('click', openUpload);
+document.getElementById('btnCloseUpload').addEventListener('click', closeUpload);
+overlay.addEventListener('click', (e)=>{ if(e.target===overlay) closeUpload(); });
+
+function wireSplit(){
+  // Left
+  const pickImagesL = document.getElementById('pickImagesL');
+  const pickFolderL = document.getElementById('pickFolderL');
+  const imageFilesL = document.getElementById('imageFilesL');
+  const imageFolderL = document.getElementById('imageFolderL');
+  const applyImagesL = document.getElementById('applyImagesL');
+  const dropImagesL = document.getElementById('dropImagesL');
+  pickImagesL.addEventListener('click', ()=> imageFilesL.click());
+  pickFolderL.addEventListener('click', ()=> imageFolderL.click());
+  imageFilesL.addEventListener('change', (e)=> handleImagesSide('L', e.target.files));
+  imageFolderL.addEventListener('change', (e)=> handleImagesSide('L', e.target.files));
+  ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropImagesL.addEventListener(ev, (ev2)=> ev2.preventDefault()));
+  dropImagesL.addEventListener('dragover', ()=> dropImagesL.classList.add('highlight'));
+  dropImagesL.addEventListener('dragleave', ()=> dropImagesL.classList.remove('highlight'));
+  dropImagesL.addEventListener('drop', (e)=>{ dropImagesL.classList.remove('highlight'); handleImagesSide('L', e.dataTransfer.files); });
+  applyImagesL.addEventListener('click', ()=>{ if(imagesL.length){ curImageL = 0; showImageSide('L', curImageL); overlay.style.display='none'; } });
+  // Right
+  const pickImagesR = document.getElementById('pickImagesR');
+  const pickFolderR = document.getElementById('pickFolderR');
+  const imageFilesR = document.getElementById('imageFilesR');
+  const imageFolderR = document.getElementById('imageFolderR');
+  const applyImagesR = document.getElementById('applyImagesR');
+  const dropImagesR = document.getElementById('dropImagesR');
+  pickImagesR.addEventListener('click', ()=> imageFilesR.click());
+  pickFolderR.addEventListener('click', ()=> imageFolderR.click());
+  imageFilesR.addEventListener('change', (e)=> handleImagesSide('R', e.target.files));
+  imageFolderR.addEventListener('change', (e)=> handleImagesSide('R', e.target.files));
+  ['dragenter','dragover','dragleave','drop'].forEach(ev=> dropImagesR.addEventListener(ev, (ev2)=> ev2.preventDefault()));
+  dropImagesR.addEventListener('dragover', ()=> dropImagesR.classList.add('highlight'));
+  dropImagesR.addEventListener('dragleave', ()=> dropImagesR.classList.remove('highlight'));
+  dropImagesR.addEventListener('drop', (e)=>{ dropImagesR.classList.remove('highlight'); handleImagesSide('R', e.dataTransfer.files); });
+  applyImagesR.addEventListener('click', ()=>{ if(imagesR.length){ curImageR = 0; showImageSide('R', curImageR); overlay.style.display='none'; } });
+}
+wireSplit();
+
+/* ========= 자동 융합(모자이크) ========= */
+const fuseH = document.getElementById('fuseH'); const fuseHVal=document.getElementById('fuseHVal');
+const fuseV = document.getElementById('fuseV'); const fuseVVal=document.getElementById('fuseVVal');
+document.getElementById('fuseReset').addEventListener('click', ()=>{ fuseH.value=0; fuseV.value=0; fuseHVal.textContent='0'; fuseVVal.textContent='0'; fuseHX=0; fuseVY=0; applyFusion(); });
+[fuseH,fuseV].forEach((el)=> el.addEventListener('input', ()=>{ if(el===fuseH){ fuseHX=Number(fuseH.value); fuseHVal.textContent=fuseH.value; } else { fuseVY=Number(fuseV.value); fuseVVal.textContent=fuseV.value; } applyFusion(); }));
+
+const autoBtn = document.getElementById('autoFuse');
+const autoStat = document.getElementById('autoFuseStat');
+
+function texImage(mesh){ return mesh.material?.uniforms?.uTex?.value?.image || null; }
+
+function toMask(img, scaleW=200){
+  const w = scaleW;
+  const h = Math.round(img.height * (w / img.width));
+  const c = document.createElement('canvas'); c.width=w; c.height=h;
+  const ctx = c.getContext('2d', {willReadFrequently:true});
+  ctx.drawImage(img,0,0,w,h);
+  const d = ctx.getImageData(0,0,w,h).data;
+  const mask = new Uint8Array(w*h);
+  for(let i=0, p=0;i<d.length;i+=4, p++){
+    const r=d[i], g=d[i+1], b=d[i+2], a=d[i+3];
+    // 검정(배경)과 투명은 0, 그 외는 1
+    mask[p] = (a>5 && (r+g+b)>30) ? 1 : 0;
+  }
+  return {w,h,mask};
+}
+
+function scoreXor(mA, mB, dx, dy){
+  const w = mA.w, h = mA.h;
+  let xor=0, overlap=0;
+  for(let y=0;y<h;y++){
+    const y2 = y+dy;
+    if(y2<0 || y2>=h) continue;
+    for(let x=0;x<w;x++){
+      const x2 = x+dx;
+      if(x2<0 || x2>=w) continue;
+      const a = mA.mask[y*w + x];
+      const b = mB.mask[y2*w + x2];
+      if(a^b) xor++;
+      if(a&b) overlap++;
+    }
+  }
+  // 보상: XOR가 크고, 겹침은 작을수록 좋음
+  return xor - overlap*2;
+}
+
+function findBestOffset(imgA, imgB){
+  const mA = toMask(imgA, 260);
+  const mB = toMask(imgB, 260);
+  const maxShiftX = Math.round(mA.w*0.25);  // 화면의 25% 이내
+  const maxShiftY = Math.round(mA.h*0.10);  // 수직은 10% 이내
+  let best={dx:0, dy:0, sc:-1e9};
+  for(let dy=-maxShiftY; dy<=maxShiftY; dy+=2){
+    for(let dx=-maxShiftX; dx<=maxShiftX; dx+=2){
+      const s = scoreXor(mA,mB,dx,dy);
+      if(s>best.sc){ best={dx,dy,sc:s}; }
+    }
+  }
+  return best;
+}
+
+async function autoFuseMosaic(){
+  try{
+    autoStat.textContent = '분석 중…';
+    const L = texImage(imgLeft), R = texImage(imgRight);
+    if(!L || !R){ autoStat.textContent='좌/우 이미지를 먼저 적용'; return; }
+    // 이미지 로딩이 비동기일 수 있어 onload 보장
+    await Promise.all([L.decode?.(), R.decode?.()].map(p=> p?.catch?.(()=>{})));
+    const best = findBestOffset(L, R);
+    // shader 오프셋은 좌/우에 ±ox가 적용되어 상대 이동이 2*ox가 됨 → 절반 적용
+    fuseHX = best.dx/2; fuseVY = best.dy/2;
+    fuseH.value = String(Math.round(fuseHX)); fuseV.value = String(Math.round(fuseVY));
+    fuseHVal.textContent = fuseH.value; fuseVVal.textContent = fuseV.value;
+    applyFusion();
+    autoStat.textContent = `자동 설정: H ${Math.round(best.dx)}px / V ${Math.round(best.dy)}px`;
+  }catch(e){
+    console.error(e);
+    autoStat.textContent = '오류';
+  }
+}
+autoBtn.addEventListener('click', autoFuseMosaic);
+
+/* ========= 교대/패턴 - (간단) ========= */
+const altEnable = document.getElementById('altEnable');
+const altHoldEl = document.getElementById('altHold'); const altHoldVal=document.getElementById('altHoldVal');
+const altBoth = document.getElementById('altBoth'); const altFixL = document.getElementById('altFixL'); const altFixR = document.getElementById('altFixR');
+const fixLType = document.getElementById('fixLType'); const fixRType = document.getElementById('fixRType');
+altEnable.addEventListener('change', ()=>{ altEnabled = altEnable.checked; lastParity=-1; document.getElementById('altState').textContent = altEnabled?'동작 중':'비활성'; applyImmediateState(); });
+altHoldEl.addEventListener('input', ()=>{ altHold=Number(altHoldEl.value); altHoldVal.textContent=altHold.toFixed(2)+'s'; });
+function syncAlt(){ altMode = altBoth.checked ? 'both' : (altFixL.checked ? 'fixL' : 'fixR'); fixLMetal = (fixLType.value==='metal'); fixRMetal = (fixRType.value==='metal'); lastParity=-1; applyImmediateState(); }
+[altBoth,altFixL,altFixR,fixLType,fixRType].forEach(el=> el.addEventListener('change', syncAlt));
+
+function applyImmediateState(){
+  const sec = performance.now()/1000;
+  if(!altEnabled){ applyPerEyeState(false, true); return; }
+  if(altMode==='both'){
+    const parity = Math.floor((sec/Math.max(0.25, altHold))) % 2;
+    const st = computeEyeMetals(parity); applyPerEyeState(st.left, st.right);
+  } else if(altMode==='fixL'){
+    const rightMetal = (Math.floor(sec/Math.max(0.25,altHold))%2)===1;
+    applyPerEyeState(fixLMetal, rightMetal);
+  } else if(altMode==='fixR'){
+    const leftMetal = (Math.floor(sec/Math.max(0.25,altHold))%2)===1;
+    applyPerEyeState(leftMetal, fixRMetal);
+  }
+}
+
+/* ========= 리사이즈 & 초기화 ========= */
+window.addEventListener('resize', ()=>{ renderer.setSize(window.innerWidth, window.innerHeight); camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); applyFusion(); });
+function applyFusionDefaults(){ setFusionDotSize(Number(document.getElementById('fusionDot').value)); setNonius(document.getElementById('noniusOn').checked); applyFusion(); }
+
+/* ========= 렌더 루프 ========= */
+renderer.setAnimationLoop(function(){
+  const sec = performance.now()/1000;
+  const xrCam = renderer.xr.getCamera(camera);
+  if(xrCam && xrCam.isArrayCamera && xrCam.cameras && xrCam.cameras.length>=2){
+    const camL = xrCam.cameras[0];
+    const camR = xrCam.cameras[1];
+    camL.layers.enable(1); camL.layers.disable(2);
+    camR.layers.enable(2); camR.layers.disable(1);
+  }
+  if(altEnabled){
+    if(altMode==='both'){
+      const parity = Math.floor((sec/Math.max(0.25, altHold))) % 2;
+      const remain = Math.max(0, (altHold - (sec % altHold)));
+      document.getElementById('altCountdown').textContent = remain.toFixed(1)+'s';
+      if(parity!==lastParity){ const st = computeEyeMetals(parity); applyPerEyeState(st.left, st.right); lastParity = parity; }
+    } else {
+      document.getElementById('altCountdown').textContent = '고정';
+      applyImmediateState();
+    }
+  } else {
+    document.getElementById('altCountdown').textContent = '';
+  }
+  renderer.render(scene, camera);
+});
+
+/* ========= 시작 ========= */
+applyFusionDefaults();
+applyImmediateState();
+
+/* ========= 드래그앤드롭 기본 와이어링 ========= */
+function addDnD(id, onFiles){
+  const dz = document.getElementById(id);
+  ['dragenter','dragover','dragleave','drop'].forEach(ev=> dz.addEventListener(ev, (ev2)=> ev2.preventDefault()));
+  dz.addEventListener('dragover', ()=> dz.classList.add('highlight'));
+  dz.addEventListener('dragleave', ()=> dz.classList.remove('highlight'));
+  dz.addEventListener('drop', (e)=>{ dz.classList.remove('highlight'); onFiles(e.dataTransfer.files); });
+}
+addDnD('dropImagesL', (fl)=> handleImagesSide('L', fl));
+addDnD('dropImagesR', (fl)=> handleImagesSide('R', fl));
+
+</script>
+</body>
+</html>
